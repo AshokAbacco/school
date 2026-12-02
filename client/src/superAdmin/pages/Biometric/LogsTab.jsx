@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { FileText, Search, Calendar, Filter, ChevronLeft, ChevronRight, CheckCircle, AlertTriangle, Clock, Monitor, CreditCard, User, LogIn, LogOut, Info, Download, ChevronDown } from "lucide-react";
+import { FileText, Search, Calendar, Filter, ChevronLeft, ChevronRight, CheckCircle, AlertTriangle, Clock, Monitor, CreditCard, User, LogIn, LogOut, Info, Download, ChevronDown, List, LayoutList } from "lucide-react";
 import { downloadBiometricWideExcel } from "../../../utils/downloadBiometricWideExcel";
 
 const API_URL = import.meta.env.VITE_API_URL;
@@ -152,6 +152,124 @@ function PunchDetail({log}) {
   );
 }
 
+// ─── Punch role helpers (All Punches view) ───────────────────────────────────
+// First punch = Entry, last punch = Exit / Logout (only when 2+ punches),
+// everything in between = intermediate punch. Device IN/OUT label is ignored.
+const ROLE_STYLE = {
+  ENTRY:        { label:"Entry",        dot:"#22C55E", bg:"#F0FDF4", text:"#166534", border:"#86EFAC", Icon:LogIn },
+  EXIT:         { label:"Exit / Logout",dot:"#EF4444", bg:"#FFF1F2", text:"#9F1239", border:"#FECDD3", Icon:LogOut },
+  INTERMEDIATE: { label:"Intermediate", dot:"#9CA3AF", bg:"#F3F4F6", text:"#374151", border:"#E5E7EB", Icon:Clock },
+};
+const fmtPunch = (dt) => dt ? new Date(dt).toLocaleTimeString("en-IN",{ timeZone:"Asia/Kolkata",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:true }) : "—";
+const punchesOf = (log) => {
+  const list = [...(log.punches||[])].sort((a,b)=>new Date(a.punchDateTime)-new Date(b.punchDateTime));
+  return list.map((p,idx)=>({
+    ...p,
+    seq: idx+1,
+    timeFmt: p.timeFmt || fmtPunch(p.punchDateTime),
+    role: idx===0 ? "ENTRY" : idx===list.length-1 ? "EXIT" : "INTERMEDIATE",
+  }));
+};
+function RolePill({role,seq}) {
+  const r=ROLE_STYLE[role]||ROLE_STYLE.INTERMEDIATE;
+  return <span style={{ display:"inline-flex",alignItems:"center",gap:4,background:r.bg,color:r.text,border:`1px solid ${r.border}`,padding:"2px 9px",borderRadius:99,fontSize:11,fontWeight:700,whiteSpace:"nowrap" }}>
+    <r.Icon size={10}/>{role==="INTERMEDIATE"?`Punch ${seq}`:r.label}
+  </span>;
+}
+
+// Compact horizontal timeline used when a summary row is expanded
+function PunchTimeline({log}) {
+  const list=punchesOf(log);
+  if(!list.length) return <div style={{ fontSize:12,color:"#9CA3AF" }}>No punch details available.</div>;
+  return (
+    <div style={{ display:"flex",flexWrap:"wrap",alignItems:"center",gap:6 }}>
+      {list.map((p,i)=>{
+        const r=ROLE_STYLE[p.role];
+        return (
+          <React.Fragment key={p.id||i}>
+            {i>0&&<span style={{ color:"#D1D5DB",fontSize:12 }}>→</span>}
+            <div style={{ display:"flex",flexDirection:"column",gap:2,padding:"6px 10px",background:r.bg,border:`1px solid ${r.border}`,borderRadius:8,minWidth:110 }}>
+              <span style={{ fontSize:10,fontWeight:700,color:r.text,textTransform:"uppercase",letterSpacing:0.4 }}>{p.role==="INTERMEDIATE"?`Punch ${p.seq}`:r.label}</span>
+              <span style={{ fontFamily:"monospace",fontWeight:700,fontSize:13,color:"#111827" }}>{p.timeFmt}</span>
+              <span style={{ fontSize:10,color:"#6B7280",display:"flex",alignItems:"center",gap:3 }}><Monitor size={9}/>{p.deviceName||"—"}</span>
+            </div>
+          </React.Fragment>
+        );
+      })}
+      {list.length===1&&<span style={{ fontSize:11,color:"#2563EB",marginLeft:6 }}>Only one punch — no exit recorded yet.</span>}
+    </div>
+  );
+}
+
+// ─── All Punches table — one row per punch, grouped by person + day ─────────
+function AllPunchesTable({logs,loading,error,thS,tdS}) {
+  const headers=["Date","Person","Type","#","Punch Time","Punch","Device"];
+  const span=headers.length;
+  return (
+    <table style={{ width:"100%",borderCollapse:"collapse",fontSize:13,minWidth:720 }}>
+      <thead><tr>{headers.map((h)=><th key={h} style={thS}>{h}</th>)}</tr></thead>
+      <tbody>
+        {loading ? <tr><td colSpan={span} style={{ textAlign:"center",padding:"40px 0" }}><Spinner size={20}/></td></tr>
+        : error ? <tr><td colSpan={span} style={{ textAlign:"center",padding:"32px 0",color:"#EF4444" }}>{error}</td></tr>
+        : logs.length===0 ? <tr><td colSpan={span} style={{ textAlign:"center",padding:"40px 0",color:"#9CA3AF",fontSize:13 }}>No records found.</td></tr>
+        : logs.map((log,gi)=>{
+            const list=punchesOf(log);
+            const rows=list.length?list:[null];
+            const bg=gi%2===0?"#fff":"#FAFAFA";
+            const d=new Date(log.date+"T12:00:00+05:30");
+            return rows.map((p,pi)=>{
+              const first=pi===0;
+              const last=pi===rows.length-1;
+              const r=p?ROLE_STYLE[p.role]:null;
+              const cell={ ...tdS,background:bg,borderBottom:last?"2px solid #E5E7EB":"1px dashed #F3F4F6" };
+              return (
+                <tr key={`${log.personId}|${log.date}|${p?.id||pi}`}>
+                  {first&&(
+                    <>
+                      <td rowSpan={rows.length} style={{ ...tdS,background:bg,whiteSpace:"nowrap",verticalAlign:"top",borderBottom:"2px solid #E5E7EB" }}>
+                        <div style={{ fontWeight:700,fontSize:13 }}>{d.toLocaleDateString("en-IN",{ timeZone:"Asia/Kolkata",day:"2-digit",month:"short",year:"numeric" })}</div>
+                        <div style={{ fontSize:11,color:"#9CA3AF" }}>{d.toLocaleDateString("en-IN",{ timeZone:"Asia/Kolkata",weekday:"short" })}</div>
+                      </td>
+                      <td rowSpan={rows.length} style={{ ...tdS,background:bg,verticalAlign:"top",borderBottom:"2px solid #E5E7EB" }}>
+                        <div style={{ fontWeight:600,display:"flex",alignItems:"center",gap:5 }}><User size={12} color="#6B7280"/>{log.personName||"Unknown"}</div>
+                        {log.personCode&&<div style={{ fontSize:11,color:"#9CA3AF" }}>{log.personCode}</div>}
+                        <div style={{ fontSize:11,color:"#6B7280",marginTop:4 }}>
+                          {log.punchCount} punch{log.punchCount===1?"":"es"}{log.workedFmt?` · ${log.workedFmt}`:""}
+                        </div>
+                      </td>
+                      <td rowSpan={rows.length} style={{ ...tdS,background:bg,verticalAlign:"top",borderBottom:"2px solid #E5E7EB" }}><Badge type={log.personType}/></td>
+                    </>
+                  )}
+                  {p ? (
+                    <>
+                      <td style={{ ...cell,color:"#9CA3AF",width:30 }}>{p.seq}</td>
+                      <td style={cell}>
+                        <div style={{ display:"flex",alignItems:"center",gap:6 }}>
+                          <span style={{ width:8,height:8,borderRadius:"50%",background:r.dot,display:"inline-block",flexShrink:0 }}/>
+                          <span style={{ fontWeight:p.role==="INTERMEDIATE"?500:700,fontSize:13,color:p.role==="INTERMEDIATE"?"#374151":r.text,fontFamily:"monospace" }}>{p.timeFmt}</span>
+                        </div>
+                      </td>
+                      <td style={cell}>
+                        <RolePill role={p.role} seq={p.seq}/>
+                        {list.length===1&&<div style={{ fontSize:10,color:"#2563EB",marginTop:3 }}>No exit yet</div>}
+                      </td>
+                      <td style={cell}>
+                        <div style={{ fontSize:12,display:"flex",alignItems:"center",gap:4 }}><Monitor size={11} color="#9CA3AF"/>{p.deviceName||<span style={{ color:"#D1D5DB" }}>—</span>}</div>
+                        {(p.deviceCode||p.punchMode)&&<div style={{ fontSize:10,color:"#D1D5DB" }}>{[p.deviceCode,p.punchMode&&`device: ${p.punchMode}`].filter(Boolean).join(" · ")}</div>}
+                      </td>
+                    </>
+                  ) : (
+                    <td colSpan={4} style={{ ...cell,color:"#9CA3AF",fontSize:12 }}>Punch details unavailable — entry {log.firstPunchFmt||"—"}{log.lastPunchFmt?`, exit ${log.lastPunchFmt}`:""}</td>
+                  )}
+                </tr>
+              );
+            });
+          })}
+      </tbody>
+    </table>
+  );
+}
+
 // ─── Main Component ───────────────────────────────────────────────────────────
 const LogsTab = () => {
   const [schools,      setSchools]      = useState([]);
@@ -169,6 +287,7 @@ const LogsTab = () => {
   const [expandedRow,  setExpandedRow]  = useState(null);
   const [downloading,  setDownloading]  = useState(false);
   const [downloadErr,  setDownloadErr]  = useState("");
+  const [viewMode,     setViewMode]     = useState("summary"); // "summary" | "all"
 
   useEffect(() => {
     apiFetch(`${BASE}/schools`).then((j)=>setSchools(j.data||[])).catch(()=>{});
@@ -308,16 +427,33 @@ const LogsTab = () => {
 
       </div>
 
+      {/* View toggle */}
+      <div style={{ display:"flex",justifyContent:"flex-end",marginBottom:10 }}>
+        <div style={{ display:"inline-flex",background:"#F3F4F6",borderRadius:9,padding:3,gap:3 }}>
+          {[{k:"summary",label:"Entry / Exit Summary",Icon:LayoutList},{k:"all",label:"All Punches",Icon:List}].map(({k,label,Icon})=>{
+            const on=viewMode===k;
+            return (
+              <button key={k} onClick={()=>{ setViewMode(k); setExpandedRow(null); }}
+                style={{ display:"inline-flex",alignItems:"center",gap:6,padding:"6px 12px",borderRadius:7,border:"none",background:on?"#fff":"transparent",color:on?"#4F46E5":"#6B7280",fontWeight:on?700:500,fontSize:13,cursor:"pointer",boxShadow:on?"0 1px 3px rgba(0,0,0,0.08)":"none",whiteSpace:"nowrap" }}>
+                <Icon size={14}/>{label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Info banner */}
       <div style={{ marginBottom:12,padding:"10px 14px",background:"#EEF2FF",border:"1px solid #C7D2FE",borderRadius:10,fontSize:12,color:"#3730A3",display:"flex",alignItems:"flex-start",gap:8 }}>
         <Info size={15} style={{ flexShrink:0,marginTop:1 }} color="#4F46E5"/>
-        <span>Showing <b>Entry</b> and <b>Exit</b> times per person per day. Entry = earliest punch, Exit = latest punch. Device IN/OUT label is ignored.</span>
+        {viewMode==="summary"
+          ? <span>Showing <b>Entry</b> and <b>Exit</b> times per person per day. Entry = earliest punch, Exit = latest punch. Device IN/OUT label is ignored. Click the <b>Punches</b> count to see every punch.</span>
+          : <span>Showing <b>every punch</b> per person per day in time order. <b style={{ color:"#166534" }}>Entry</b> = first punch, <b style={{ color:"#9F1239" }}>Exit / Logout</b> = last punch, punches in between are intermediate. Device IN/OUT label is ignored.</span>}
       </div>
 
       {/* Attendance summary table */}
       <div style={card}>
         <div className="log-table-wrap" style={{ overflowX:"auto",WebkitOverflowScrolling:"touch" }}>
-          <table style={{ width:"100%",borderCollapse:"collapse",fontSize:13,minWidth:600 }}>
+          {viewMode==="all" ? <AllPunchesTable logs={displayedLogs} loading={loading} error={error} thS={thS} tdS={tdS}/> : <table style={{ width:"100%",borderCollapse:"collapse",fontSize:13,minWidth:600 }}>
             <thead>
               <tr>{["Date","Person","Type","Entry Time","Exit Time","Duration","Punches","Device"].map((h)=><th key={h} style={thS}>{h}</th>)}</tr>
             </thead>
@@ -325,8 +461,12 @@ const LogsTab = () => {
               {loading ? <tr><td colSpan={8} style={{ textAlign:"center",padding:"40px 0" }}><Spinner size={20}/></td></tr>
               : error   ? <tr><td colSpan={8} style={{ textAlign:"center",padding:"32px 0",color:"#EF4444" }}>{error}</td></tr>
               : displayedLogs.length===0 ? <tr><td colSpan={8} style={{ textAlign:"center",padding:"40px 0",color:"#9CA3AF",fontSize:13 }}>No records found.</td></tr>
-              : displayedLogs.map((log,i)=>(
-                <tr key={`${log.personId}|${log.date}`} style={{ background:i%2===0?"#fff":"#FAFAFA" }}>
+              : displayedLogs.map((log,i)=>{
+                const rowKey=`${log.personId}|${log.date}`;
+                const isOpen=expandedRow===rowKey;
+                return (
+                <React.Fragment key={rowKey}>
+                <tr style={{ background:i%2===0?"#fff":"#FAFAFA" }}>
 
                   {/* Date */}
                   <td style={{ ...tdS,whiteSpace:"nowrap" }}>
@@ -381,9 +521,13 @@ const LogsTab = () => {
                       : <span style={{ color:"#D1D5DB" }}>—</span>}
                   </td>
 
-                  {/* Punch count */}
+                  {/* Punch count — click to show every punch */}
                   <td style={{ ...tdS,textAlign:"center" }}>
-                    <span style={{ background:"#EEF2FF",color:"#4338CA",padding:"2px 10px",borderRadius:99,fontSize:12,fontWeight:600 }}>{log.punchCount}</span>
+                    <button onClick={()=>setExpandedRow(isOpen?null:rowKey)} title={isOpen?"Hide punches":"Show all punches"}
+                      style={{ display:"inline-flex",alignItems:"center",gap:4,background:isOpen?"#4F46E5":"#EEF2FF",color:isOpen?"#fff":"#4338CA",padding:"2px 10px",borderRadius:99,fontSize:12,fontWeight:600,border:"none",cursor:"pointer" }}>
+                      {log.punchCount}
+                      <ChevronDown size={11} style={{ transform:isOpen?"rotate(180deg)":"none",transition:"transform .15s" }}/>
+                    </button>
                   </td>
 
                   {/* Device */}
@@ -392,9 +536,19 @@ const LogsTab = () => {
                     {log.deviceCode&&<div style={{ fontSize:10,color:"#D1D5DB" }}>{log.deviceCode}</div>}
                   </td>
                 </tr>
-              ))}
+                {isOpen&&(
+                  <tr>
+                    <td colSpan={8} style={{ padding:"10px 13px 14px",background:"#F9FAFB",borderBottom:"1px solid #E5E7EB" }}>
+                      <div style={{ fontSize:11,fontWeight:700,color:"#6B7280",textTransform:"uppercase",letterSpacing:0.5,marginBottom:8 }}>All punches · {log.personName}</div>
+                      <PunchTimeline log={log}/>
+                    </td>
+                  </tr>
+                )}
+                </React.Fragment>
+                );
+              })}
             </tbody>
-          </table>
+          </table>}
         </div>
 
         {/* Pagination */}

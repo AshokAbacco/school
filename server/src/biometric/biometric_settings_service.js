@@ -151,7 +151,7 @@ const personKey = (m) =>
  *
  * status: "ACTIVE" | "PENDING" | "HOLIDAY" | "NOT_CONFIGURED"
  */
-export async function computeTodayStudentAttendance(schoolId) {
+export async function computeTodayStudentAttendance(schoolId, { includeAbsentList = false } = {}) {
   const { now, dateStr } = getISTNow();
 
   const [nonWorking, resolved, mappings] = await Promise.all([
@@ -169,10 +169,13 @@ export async function computeTodayStudentAttendance(schoolId) {
   // Distinct persons (a person may hold more than one active card)
   const mappingToPerson = new Map(); // mappingId → personKey
   const personType = new Map();      // personKey → personType
+  const personMappings = new Map();  // personKey → [mappingId, …]
   for (const m of mappings) {
     const key = personKey(m);
     mappingToPerson.set(m.id, key);
     personType.set(key, m.personType || "OTHER");
+    if (!personMappings.has(key)) personMappings.set(key, []);
+    personMappings.get(key).push(m.id);
   }
 
   // Persons who punched today (via any of their active mappings)
@@ -216,6 +219,13 @@ export async function computeTodayStudentAttendance(schoolId) {
   const mapped = personType.size;
   const present = presentSet.size;
 
+  // Optional: who has NOT punched today (absent once ACTIVE, "not yet" while PENDING)
+  const absentList = includeAbsentList && status !== "HOLIDAY"
+    ? [...personType.entries()]
+        .filter(([key]) => !presentSet.has(key))
+        .map(([key, type]) => ({ personKey: key, personType: type, mappingIds: personMappings.get(key) || [] }))
+    : [];
+
   return {
     schoolId,
     date: dateStr,
@@ -229,5 +239,6 @@ export async function computeTodayStudentAttendance(schoolId) {
     byType,
     status,
     reason: nonWorking || null,
+    ...(includeAbsentList && { absentList }),
   };
 }

@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useCallback } from "react";
-import { Monitor, Users, Hand, AlertTriangle, UserX, Clock, Save, Building2 } from "lucide-react";
+import { Monitor, Users, Hand, AlertTriangle, UserX, Clock, Save, Building2, Eye } from "lucide-react";
 import DevicesTab  from "./DevicesTab";
 import MappingsTab from "./MappingsTab";
 import LogsTab     from "./LogsTab";
+import AbsentUsersModal from "./AbsentUsersModal";
 
 const API_URL = import.meta.env.VITE_API_URL;
 const BASE    = `${API_URL}/api/biometric`;
@@ -48,6 +49,7 @@ export default function BiometricManagement() {
   const [activeTab,    setActiveTab]    = useState("devices");
   const [stats,        setStats]        = useState(null);
   const [statsLoading, setStatsLoading] = useState(true);
+  const [absentOpen,   setAbsentOpen]   = useState(false);
 
   // ── School scope (SUPER_ADMIN: any school / all; others: locked to own) ──
   const auth         = getAuth();
@@ -233,7 +235,13 @@ export default function BiometricManagement() {
       {/* Stats row */}
       <div className="bm-stats-grid" style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 12, marginBottom: 20 }}>
         {STAT_CARDS.map(({ key, label, Icon, color, bg }) => (
-          <div key={key} style={{ background: "#fff", border: "1px solid #E5E7EB", borderRadius: 12, padding: "14px 16px", display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
+          <div key={key} style={{ position: "relative", background: "#fff", border: "1px solid #E5E7EB", borderRadius: 12, padding: "14px 16px", display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
+            {key === "todayAbsent" && !statsLoading && ["ACTIVE", "PENDING"].includes(stats?.absentSummary?.status) && (
+              <button onClick={() => setAbsentOpen(true)} title="View absent users"
+                style={{ position: "absolute", top: 10, right: 10, display: "inline-flex", alignItems: "center", gap: 4, padding: "4px 10px", borderRadius: 7, border: "1px solid #FECACA", background: "#FEF2F2", color: "#DC2626", fontWeight: 700, fontSize: 12, cursor: "pointer" }}>
+                <Eye size={13} /> View
+              </button>
+            )}
             <div style={{ width: 40, height: 40, borderRadius: 10, background: bg, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
               <Icon size={20} color={color} />
             </div>
@@ -282,6 +290,8 @@ export default function BiometricManagement() {
           {activeTab === "logs"     && <LogsTab     />}
         </div>
       </div>
+
+      <AbsentUsersModal open={absentOpen} onClose={() => setAbsentOpen(false)} schoolId={schoolId} />
     </div>
   );
 }

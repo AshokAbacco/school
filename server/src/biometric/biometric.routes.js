@@ -13,7 +13,9 @@ import {
   getMappings,
   assignMapping,
   deactivateMapping,
+  deleteMapping,
   getStats,
+  getTodayAbsentUsers,
   getLogs,
   getAttendanceLogs,
   getTeacherAttendanceReport,
@@ -34,6 +36,7 @@ router.use(requireAuth);
 router.post("/trigger-attendance", triggerBiometricAttendance);
 // ── Dashboard stats ───────────────────────────────────────────────────────────
 router.get("/stats", getStats);   // ?schoolId= (optional) — includes todayAbsent
+router.get("/absent-users", getTodayAbsentUsers); // ?schoolId= — full list behind "Today's Absent"
 
 // ── Attendance settings (absent cut-off time, per school) ────────────────────
 router.get("/settings", getAttendanceSettings);     // ?schoolId=
@@ -55,6 +58,7 @@ router.get("/persons", searchPersons);   // ?schoolId=&personType=&q=&classSecti
 router.get  ("/mappings",                getMappings);       // ?schoolId=&personType=&isActive=
 router.post ("/mappings",                assignMapping);
 router.patch("/mappings/:id/deactivate", deactivateMapping);
+router.delete("/mappings/:id",            deleteMapping);     // permanent; punch history kept
 
 // ── Punch logs ────────────────────────────────────────────────────────────────
 router.get("/logs",             getLogs);             // raw individual punches

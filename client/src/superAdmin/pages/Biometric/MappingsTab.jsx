@@ -1,6 +1,6 @@
 //  src\superAdmin\pages\Biometric\MappingsTab.jsx
 import React, { useState, useEffect, useRef } from "react";
-import { Users, Search, Monitor, CreditCard, CheckCircle, XCircle, ChevronRight, X, UserCheck, AlertCircle } from "lucide-react";
+import { Users, Search, Monitor, CreditCard, CheckCircle, XCircle, ChevronRight, X, UserCheck, AlertCircle, Trash2, AlertTriangle } from "lucide-react";
 
 const API_URL = import.meta.env.VITE_API_URL;
 const BASE    = `${API_URL}/api/biometric`;
@@ -29,6 +29,53 @@ async function apiPost(url,body) {
 async function apiPatch(url) {
   const res=await fetch(url,{method:"PATCH",headers:authHeaders()}); const json=await res.json();
   if(!res.ok) throw new Error(json.message||"Request failed"); return json.data;
+}
+
+async function apiDelete(url) {
+  const res=await fetch(url,{method:"DELETE",headers:authHeaders()}); const json=await res.json();
+  if(!res.ok||json.success===false) throw new Error(json.message||"Request failed"); return json.data;
+}
+
+// ─── Delete confirmation popup ───────────────────────────────────────────────
+function DeleteMappingModal({ mapping, deleting, error, onCancel, onConfirm }) {
+  useEffect(() => {
+    const onKey=(e)=>{ if(e.key==="Escape"&&!deleting) onCancel(); };
+    document.addEventListener("keydown",onKey);
+    return ()=>document.removeEventListener("keydown",onKey);
+  }, [deleting, onCancel]);
+  if(!mapping) return null;
+  return (
+    <div onMouseDown={(e)=>{ if(e.target===e.currentTarget&&!deleting) onCancel(); }}
+      style={{ position:"fixed",inset:0,background:"rgba(17,24,39,0.45)",zIndex:1000,display:"flex",alignItems:"center",justifyContent:"center",padding:16 }}>
+      <div role="dialog" aria-modal="true" style={{ background:"#fff",borderRadius:14,width:"min(440px,100%)",boxShadow:"0 20px 50px rgba(0,0,0,0.25)",padding:"20px 22px",fontFamily:"system-ui,-apple-system,sans-serif",color:"#111827" }}>
+        <div style={{ display:"flex",gap:12,alignItems:"flex-start" }}>
+          <div style={{ width:40,height:40,borderRadius:10,background:"#FEF2F2",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0 }}><Trash2 size={19} color="#DC2626"/></div>
+          <div style={{ minWidth:0 }}>
+            <h3 style={{ margin:0,fontSize:16,fontWeight:800 }}>Delete mapping?</h3>
+            <p style={{ margin:"6px 0 0",fontSize:13,color:"#374151",lineHeight:1.5 }}>
+              Card <code style={{ fontFamily:"monospace",fontWeight:700,background:"#F3F4F6",padding:"1px 6px",borderRadius:4 }}>{mapping.enrollmentId}</code> will be permanently removed from <b>{mapping.personName}</b>{mapping.personCode&&mapping.personCode!=="—"?` (${mapping.personCode})`:""}.
+            </p>
+          </div>
+        </div>
+        <div style={{ marginTop:14,padding:"9px 12px",background:"#FFFBEB",border:"1px solid #FCD34D",borderRadius:8,fontSize:12,color:"#92400E",display:"flex",gap:8 }}>
+          <AlertTriangle size={14} style={{ flexShrink:0,marginTop:1 }}/>
+          <span>
+            {mapping.totalPunches>0 ? <>The <b>{mapping.totalPunches}</b> existing punch{mapping.totalPunches===1?"":"es"} will be kept in attendance history. </> : null}
+            New punches with this card will show as <b>unmapped</b> until it is assigned again. This cannot be undone.
+          </span>
+        </div>
+        {error&&<div style={{ marginTop:10,padding:"8px 12px",borderRadius:8,background:"#FFF1F2",color:"#9F1239",fontSize:12,border:"1px solid #FECDD3",display:"flex",alignItems:"center",gap:6 }}><AlertCircle size={13}/>{error}</div>}
+        <div style={{ marginTop:18,display:"flex",justifyContent:"flex-end",gap:8 }}>
+          <button onClick={onCancel} disabled={deleting}
+            style={{ padding:"8px 16px",borderRadius:8,border:"1px solid #E5E7EB",background:"#fff",color:"#374151",fontWeight:600,fontSize:13,cursor:deleting?"not-allowed":"pointer" }}>Cancel</button>
+          <button onClick={onConfirm} disabled={deleting}
+            style={{ display:"inline-flex",alignItems:"center",gap:6,padding:"8px 16px",borderRadius:8,border:"none",background:deleting?"#FCA5A5":"#DC2626",color:"#fff",fontWeight:700,fontSize:13,cursor:deleting?"not-allowed":"pointer" }}>
+            {deleting?<Spinner size={13} color="#fff"/>:<Trash2 size={13}/>}{deleting?"Deleting…":"Delete"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function Spinner({ size=16, color="#6366F1" }) {
@@ -221,6 +268,27 @@ apiFetch(`${BASE}/classes?schoolId=${selectedSchool}`)
       setFormError(e.message||"Assignment failed.");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  // ── Delete (permanent) ──
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting,     setDeleting]     = useState(false);
+  const [deleteError,  setDeleteError]  = useState("");
+
+  async function confirmDelete() {
+    if(!deleteTarget||deleting) return;
+    setDeleting(true); setDeleteError("");
+    try {
+      await apiDelete(`${BASE}/mappings/${deleteTarget.id}`);
+      setMappings((prev)=>prev.filter((m)=>m.id!==deleteTarget.id));
+      setFormError("");
+      setFormSuccess(`Mapping for card "${deleteTarget.enrollmentId}" (${deleteTarget.personName}) deleted.`);
+      setDeleteTarget(null);
+    } catch(e) {
+      setDeleteError(e.message||"Delete failed");
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -536,7 +604,7 @@ apiFetch(`${BASE}/classes?schoolId=${selectedSchool}`)
                     <td style={{ ...tdS,color:"#6B7280",whiteSpace:"nowrap" }}>{m.assignedAt?new Date(m.assignedAt).toLocaleDateString("en-IN",{day:"2-digit",month:"short",year:"numeric"}):"—"}</td>
                     <td style={{ ...tdS,textAlign:"center" }}><span style={{ background:"#EEF2FF",color:"#4338CA",padding:"2px 10px",borderRadius:99,fontSize:12,fontWeight:600 }}>{m.totalPunches??0}</span></td>
                     <td style={tdS}><StatusPill active={m.isActive}/></td>
-                    <td style={tdS}>
+                    <td style={{ ...tdS,whiteSpace:"nowrap" }}>
                       {m.isActive&&(
                         <button onClick={()=>handleDeactivate(m.id)} disabled={deactivating===m.id}
                           style={{ display:"inline-flex",alignItems:"center",gap:5,padding:"5px 11px",background:"#FFF1F2",color:"#9F1239",border:"1px solid #FECDD3",borderRadius:6,fontWeight:600,fontSize:12,cursor:deactivating===m.id?"not-allowed":"pointer" }}>
@@ -545,6 +613,10 @@ apiFetch(`${BASE}/classes?schoolId=${selectedSchool}`)
                         </button>
                       )}
                       {!m.isActive&&m.deactivatedAt&&<span style={{ fontSize:11,color:"#9CA3AF" }}>{new Date(m.deactivatedAt).toLocaleDateString("en-IN",{day:"2-digit",month:"short"})}</span>}
+                      <button onClick={()=>{ setDeleteError(""); setDeleteTarget(m); }} title="Delete mapping permanently"
+                        style={{ display:"inline-flex",alignItems:"center",gap:5,padding:"5px 11px",marginLeft:6,background:"#fff",color:"#DC2626",border:"1px solid #FCA5A5",borderRadius:6,fontWeight:600,fontSize:12,cursor:"pointer",opacity:1 }}>
+                        <Trash2 size={12}/> Delete
+                      </button>
                     </td>
                   </tr>
                 ))}
@@ -553,6 +625,14 @@ apiFetch(`${BASE}/classes?schoolId=${selectedSchool}`)
           </div>
         )}
       </div>
+
+      <DeleteMappingModal
+        mapping={deleteTarget}
+        deleting={deleting}
+        error={deleteError}
+        onCancel={()=>{ if(!deleting){ setDeleteTarget(null); setDeleteError(""); } }}
+        onConfirm={confirmDelete}
+      />
     </div>
   );
 };

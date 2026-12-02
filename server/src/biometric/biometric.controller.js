@@ -54,6 +54,16 @@ function parseIST(dateStr) {
   return new Date(s + "+05:30");
 }
 
+// A punch belongs to a known person if it is linked to a mapping OR still carries
+// the person ids (mapping deleted later — person ids are kept on the log).
+const IDENTIFIED_PUNCH = [
+  { biometricUserMappingId: { not: null } },
+  { studentId: { not: null } },
+  { teacherId: { not: null } },
+  { staffId: { not: null } },
+  { userId: { not: null } },
+];
+
 // ─────────────────────────────────────────────────────────────────────────────
 // POST /api/biometric/punch
 // ─────────────────────────────────────────────────────────────────────────────
@@ -650,6 +660,47 @@ export const deactivateMapping = async (req, res) => {
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
+// DELETE /api/biometric/mappings/:id
+// Permanently removes a card ↔ person mapping (e.g. wrong card assigned).
+// Punch history is KEPT: logs are only unlinked from the mapping; their
+// studentId/teacherId/staffId/userId stay, so past attendance, reports and
+// payroll are unaffected. Future punches with this card become "unmapped"
+// until it is assigned again.
+// ─────────────────────────────────────────────────────────────────────────────
+export const deleteMapping = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const mapping = await prisma.biometricUserMapping.findUnique({
+      where: { id },
+      select: { id: true, schoolId: true, enrollmentId: true },
+    });
+    if (!mapping)
+      return res.status(404).json({ success: false, message: "Mapping not found" });
+
+    const scope = await resolveSchoolScope(req, mapping.schoolId);
+    if (scope.error)
+      return res.status(scope.status).json({ success: false, message: scope.error });
+
+    const [unlinked] = await prisma.$transaction([
+      prisma.biometricLog.updateMany({
+        where: { biometricUserMappingId: id },
+        data: { biometricUserMappingId: null },
+      }),
+      prisma.biometricUserMapping.delete({ where: { id } }),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      message: `Mapping for card ${mapping.enrollmentId} deleted`,
+      data: { id, enrollmentId: mapping.enrollmentId, punchesKept: unlinked.count },
+    });
+  } catch (error) {
+    console.error("[deleteMapping]", error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
 // GET /api/biometric/stats
 // ─────────────────────────────────────────────────────────────────────────────
 // export const getStats = async (req, res) => {
@@ -812,6 +863,195 @@ export const getStats = async (req, res) => {
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
+// GET /api/biometric/absent-users?schoolId=
+// Full list behind the "Today's Absent" card: every biometric-mapped person
+// (student / teacher / staff / admin / finance / other) with NO punch today.
+//   status ACTIVE  → absent time has passed, these people are absent
+//   status PENDING → absent time not reached yet, these people have not punched yet
+//   status HOLIDAY / NOT_CONFIGURED → empty list
+// Scope mirrors GET /stats (SUPER_ADMIN without schoolId → all schools).
+// ─────────────────────────────────────────────────────────────────────────────
+export const getTodayAbsentUsers = async (req, res) => {
+  try {
+    const universityId = req.user?.universityId;
+    if (!universityId) {
+      return res.status(400).json({ success: false, message: "universityId missing in token" });
+    }
+
+    let schoolIds;
+    if (req.query.schoolId || req.user?.role !== "SUPER_ADMIN") {
+      const scope = await resolveSchoolScope(req, req.query.schoolId);
+      if (scope.error) {
+        return res.status(scope.status).json({ success: false, message: scope.error });
+      }
+      schoolIds = [scope.schoolId];
+    } else {
+      const schools = await prisma.school.findMany({ where: { universityId }, select: { id: true } });
+      schoolIds = schools.map((s) => s.id);
+    }
+
+    // Same rule as /stats: only schools with an active biometric device
+    const deviceSchools = await prisma.biometricDevice.findMany({
+      where: { isActive: true, schoolId: { in: schoolIds } },
+      select: { schoolId: true },
+      distinct: ["schoolId"],
+    });
+    const results = await Promise.all(
+      deviceSchools.map((r) => computeTodayStudentAttendance(r.schoolId, { includeAbsentList: true })),
+    );
+
+    const active = results.filter((a) => a.status === "ACTIVE");
+    const pending = results.filter((a) => a.status === "PENDING");
+    let status = "ACTIVE";
+    if (!results.length) status = "NOT_CONFIGURED";
+    else if (!active.length) {
+      status = pending.length
+        ? "PENDING"
+        : results.every((a) => a.status === "HOLIDAY") ? "HOLIDAY" : "NOT_CONFIGURED";
+    }
+
+    // Persons to show: ACTIVE schools (absent) — or, if none counted yet, PENDING schools (not punched yet)
+    const source = status === "ACTIVE" ? active : status === "PENDING" ? pending : [];
+    const entries = source.flatMap((a) => (a.absentList || []).map((p) => ({ ...p, schoolId: a.schoolId })));
+    const mappingIds = entries.flatMap((e) => e.mappingIds);
+
+    const [mappings, lastPunches, schools] = await Promise.all([
+      mappingIds.length
+        ? prisma.biometricUserMapping.findMany({
+            where: { id: { in: mappingIds } },
+            select: {
+              id: true,
+              enrollmentId: true,
+              personType: true,
+              student: {
+                select: {
+                  id: true, name: true, studentCode: true,
+                  personalInfo: { select: { phone: true, parentPhone: true } },
+                  enrollments: {
+                    where: { status: "ACTIVE" },
+                    orderBy: { createdAt: "desc" },
+                    take: 1,
+                    select: { rollNumber: true, classSection: { select: { name: true } } },
+                  },
+                },
+              },
+              teacher: {
+                select: { id: true, firstName: true, lastName: true, employeeCode: true, designation: true, department: true, phone: true },
+              },
+              staff: {
+                select: { id: true, firstName: true, lastName: true, employeeCode: true, role: true, phone: true },
+              },
+              user: {
+                select: {
+                  id: true, name: true, email: true, role: true,
+                  schoolAdminProfile: { select: { employeeId: true, designation: true, phoneNumber: true } },
+                  financeProfile: { select: { employeeCode: true, designation: true, phone: true } },
+                },
+              },
+            },
+          })
+        : [],
+      // Last time each card was seen (any day before today) — helps follow-up
+      mappingIds.length
+        ? prisma.biometricLog.groupBy({
+            by: ["biometricUserMappingId"],
+            where: { biometricUserMappingId: { in: mappingIds } },
+            _max: { punchDateTime: true },
+          })
+        : [],
+      prisma.school.findMany({
+        where: { id: { in: source.map((a) => a.schoolId) } },
+        select: { id: true, name: true, code: true },
+      }),
+    ]);
+
+    const mappingById = new Map(mappings.map((m) => [m.id, m]));
+    const lastByMapping = new Map(lastPunches.map((l) => [l.biometricUserMappingId, l._max.punchDateTime]));
+    const schoolById = new Map(schools.map((s) => [s.id, s]));
+
+    const data = entries.map((e) => {
+      const ms = e.mappingIds.map((id) => mappingById.get(id)).filter(Boolean);
+      const m = ms[0] || {};
+      let personId = null, personName = "Unknown", personCode = null, details = null, phone = null;
+
+      if (m.student) {
+        const enr = m.student.enrollments?.[0];
+        personId = m.student.id;
+        personName = m.student.name;
+        personCode = m.student.studentCode || null;
+        details = [enr?.classSection?.name, enr?.rollNumber ? `Roll ${enr.rollNumber}` : null].filter(Boolean).join(" · ") || null;
+        phone = m.student.personalInfo?.parentPhone || m.student.personalInfo?.phone || null;
+      } else if (m.teacher) {
+        personId = m.teacher.id;
+        personName = `${m.teacher.firstName} ${m.teacher.lastName}`.trim();
+        personCode = m.teacher.employeeCode || null;
+        details = [m.teacher.designation, m.teacher.department].filter(Boolean).join(" · ") || null;
+        phone = m.teacher.phone || null;
+      } else if (m.staff) {
+        personId = m.staff.id;
+        personName = `${m.staff.firstName} ${m.staff.lastName}`.trim();
+        personCode = m.staff.employeeCode || null;
+        details = m.staff.role || null;
+        phone = m.staff.phone || null;
+      } else if (m.user) {
+        personId = m.user.id;
+        personName = m.user.name;
+        personCode = m.user.schoolAdminProfile?.employeeId || m.user.financeProfile?.employeeCode || null;
+        details = m.user.schoolAdminProfile?.designation || m.user.financeProfile?.designation || m.user.role || null;
+        phone = m.user.schoolAdminProfile?.phoneNumber || m.user.financeProfile?.phone || null;
+      }
+
+      const lastSeen = e.mappingIds
+        .map((id) => lastByMapping.get(id))
+        .filter(Boolean)
+        .sort((a, b) => b - a)[0] || null;
+      const school = schoolById.get(e.schoolId);
+
+      return {
+        personKey: e.personKey,
+        personId,
+        personType: e.personType || "OTHER",
+        personName,
+        personCode,
+        details,
+        phone,
+        cardIds: ms.map((x) => x.enrollmentId),
+        lastPunch: lastSeen,
+        schoolId: e.schoolId,
+        schoolName: school?.name || null,
+      };
+    });
+
+    data.sort((a, b) =>
+      a.personType !== b.personType
+        ? a.personType.localeCompare(b.personType)
+        : (a.personName || "").localeCompare(b.personName || ""),
+    );
+
+    const counts = data.reduce((acc, d) => {
+      acc[d.personType] = (acc[d.personType] || 0) + 1;
+      return acc;
+    }, {});
+
+    return res.status(200).json({
+      success: true,
+      data,
+      meta: {
+        status, // ACTIVE | PENDING | HOLIDAY | NOT_CONFIGURED
+        date: getISTNow().dateStr,
+        absentTime: results.length === 1 ? results[0].absentTime : null,
+        reason: results.length === 1 ? results[0].reason : null,
+        total: data.length,
+        counts,
+      },
+    });
+  } catch (error) {
+    console.error("[getTodayAbsentUsers]", error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
 // POST /api/biometric/devices
 // ─────────────────────────────────────────────────────────────────────────────
 export const addDevice = async (req, res) => {
@@ -948,8 +1188,8 @@ export const getAttendanceLogs = async (req, res) => {
               .filter(Boolean),
           }
         : personType;
-    // Only mapped punches for attendance summary
-    where.biometricUserMappingId = { not: null };
+    // Only identified punches for attendance summary (incl. deleted mappings)
+    where.OR = IDENTIFIED_PUNCH;
 
     // Fetch all punches in range (no pagination at raw level — we group first)
     const rawLogs = await prisma.biometricLog.findMany({
@@ -958,6 +1198,7 @@ export const getAttendanceLogs = async (req, res) => {
       select: {
         id: true,
         punchDateTime: true,
+        punchMode: true,
         personType: true,
         biometricUserMappingId: true,
         schoolId: true,
@@ -1027,11 +1268,19 @@ export const getAttendanceLogs = async (req, res) => {
           punchCount: 0,
           deviceName: log.biometricDevice?.deviceName || null,
           deviceCode: log.biometricDevice?.deviceCode || null,
+          punches: [],
         });
       }
 
       const g = groups.get(key);
       g.punchCount++;
+      g.punches.push({
+        id: log.id,
+        punchDateTime: log.punchDateTime,
+        punchMode: log.punchMode || null, // device label (informational only)
+        deviceName: log.biometricDevice?.deviceName || null,
+        deviceCode: log.biometricDevice?.deviceCode || null,
+      });
       if (log.punchDateTime < g.firstPunch) g.firstPunch = log.punchDateTime;
       if (log.punchDateTime > g.lastPunch) g.lastPunch = log.punchDateTime;
     }
@@ -1043,6 +1292,17 @@ export const getAttendanceLogs = async (req, res) => {
             timeZone: "Asia/Kolkata",
             hour: "2-digit",
             minute: "2-digit",
+            hour12: true,
+          })
+        : null;
+
+    const fmtTimeSec = (dt) =>
+      dt
+        ? new Date(dt).toLocaleTimeString("en-IN", {
+            timeZone: "Asia/Kolkata",
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
             hour12: true,
           })
         : null;
@@ -1073,6 +1333,19 @@ export const getAttendanceLogs = async (req, res) => {
         hasExit,
         deviceName: g.deviceName,
         deviceCode: g.deviceCode,
+        // Every punch of the day, chronological. First = Entry, last = Exit
+        // (only when there are 2+ punches), everything between = intermediate.
+        punches: g.punches
+          .sort((a, b) => a.punchDateTime - b.punchDateTime)
+          .map((p, idx, arr) => ({
+            ...p,
+            seq: idx + 1,
+            timeFmt: fmtTimeSec(p.punchDateTime),
+            role:
+              idx === 0 ? "ENTRY"
+              : idx === arr.length - 1 ? "EXIT"
+              : "INTERMEDIATE",
+          })),
       };
     });
 
@@ -1167,7 +1440,7 @@ export const getBiometricAttendanceReport = async (req, res) => {
         school: { universityId },
         schoolId,
         personType: { in: types },
-        biometricUserMappingId: { not: null },
+        OR: IDENTIFIED_PUNCH,
         punchDateTime: { gte: fromDate, lte: toDate },
       },
       orderBy: { punchDateTime: "asc" },
@@ -1394,7 +1667,6 @@ export const getTeacherAttendanceReport = async (req, res) => {
         schoolId,
         personType: "TEACHER",
         teacherId: { not: null },
-        biometricUserMappingId: { not: null },
         punchDateTime: { gte: fromDate, lte: toDate },
       },
       orderBy: { punchDateTime: "asc" },
