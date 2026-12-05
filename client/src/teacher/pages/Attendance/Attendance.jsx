@@ -62,10 +62,11 @@ const TOAST_CFG = {
 
 function ToastContainer({ toasts, onRemove }) {
   return (
-    <div style={{ position: "fixed", bottom: 16, right: 16, left: 16, display: "flex", flexDirection: "column", gap: 8, zIndex: 9999, pointerEvents: "none" }}>
+    <div style={{ position: "fixed", top: 80, right: 16, left: 16, display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 8, zIndex: 9999, pointerEvents: "none" }}>
       <style>{`
-        @keyframes toastIn { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:translateY(0); } }
-        @media (min-width: 480px) { .toast-wrap { left: auto !important; max-width: 340px !important; } }
+        @keyframes toastIn { from { opacity:0; transform:translateY(-10px); } to { opacity:1; transform:translateY(0); } }
+        .toast-wrap { width: 100%; box-sizing: border-box; }
+        @media (min-width: 480px) { .toast-wrap { width: auto; min-width: 280px; max-width: 360px !important; } }
       `}</style>
       {toasts.map((t) => {
         const cfg = TOAST_CFG[t.type] || TOAST_CFG.info;
@@ -81,7 +82,7 @@ function ToastContainer({ toasts, onRemove }) {
               boxShadow: "0 4px 20px rgba(56,73,89,0.13)",
               pointerEvents: "auto", fontFamily: "'DM Sans', sans-serif",
               opacity: t.leaving ? 0 : 1,
-              transform: t.leaving ? "translateY(10px)" : "translateY(0)",
+              transform: t.leaving ? "translateY(-10px)" : "translateY(0)",
               transition: t.leaving ? "all 0.2s ease" : "none",
               animation: t.leaving ? "none" : "toastIn 0.28s cubic-bezier(0.34,1.56,0.64,1) both",
             }}
@@ -284,14 +285,18 @@ export default function Attendance() {
   const handleSendWhatsApp = async () => {
     try {
       setSendingWhatsApp(true);
-      await saveAttendance({
+      const res = await saveAttendance({
         classSectionId: selectedClassId,
         academicYearId,
         date,
         records: students.filter((s) => s.status),
         notifyChannel: "whatsapp",
       });
-      toast("WhatsApp notifications sent to parents", "success", 4000);
+      if (res?.whatsappDisabled) {
+        toast("Attendance saved. WhatsApp notifications are disabled by the school.", "error", 5000);
+      } else {
+        toast("WhatsApp notifications sent to parents", "success", 4000);
+      }
     } catch {
       toast("Failed to send WhatsApp notifications", "error", 4000);
     } finally {

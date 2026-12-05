@@ -15,21 +15,33 @@
 
 import { prisma } from "../config/db.js";
 import { sendAttendanceWhatsApp } from "../whatsapp/attendanceWhatsAppService.js";
+import { isAttendanceWhatsAppEnabled } from "./biometric_settings_service.js";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // HELPERS
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Returns today's IST date as a JS Date at midnight IST (stored as UTC in DB).
- * e.g. 2026-06-24 00:00:00 IST = 2026-06-23 18:30:00 UTC
+ * AttendanceRecord.date key for today's IST date.
+ *
+ * MUST match the manual (teacher) flow, which saves `new Date("YYYY-MM-DD")`
+ * = 00:00 UTC of that date. Previously this used 00:00 IST (18:30 UTC of the
+ * previous day), so a student marked PRESENT by the teacher was NOT seen by
+ * the ABSENT job → a second ABSENT record was created and parents got an
+ * "Absent" WhatsApp although the teacher marked the child Present.
  */
-function todayISTMidnight() {
-  const now    = new Date();
-  const istMs  = now.getTime() + 5.5 * 60 * 60 * 1000;
-  const istNow = new Date(istMs);
-  const dateStr = istNow.toISOString().slice(0, 10); // "YYYY-MM-DD"
-  return new Date(dateStr + "T00:00:00+05:30");
+function todayAttendanceDate() {
+  return new Date(todayISTString() + "T00:00:00.000Z");
+}
+
+/** Old key (00:00 IST) — still matched so records created before the fix count. */
+function todayLegacyAttendanceDate() {
+  return new Date(todayISTString() + "T00:00:00+05:30");
+}
+
+/** Prisma filter matching today's records under the new and the legacy key. */
+function todayDateFilter() {
+  return { in: [todayAttendanceDate(), todayLegacyAttendanceDate()] };
 }
 
 /**
@@ -45,7 +57,8 @@ function todayISTString() {
  * Send WhatsApp to all parents of a student.
  * Reuses the exact same sendAttendanceWhatsApp() used by the manual flow.
  */
-async function notifyParents({ student, status, schoolName }) {
+async function notifyParents({ student, status, schoolName, whatsappEnabled = true }) {
+  if (!whatsappEnabled) return false; // school paused attendance WhatsApp
   for (const link of student.parentLinks || []) {
     const parent = link.parent;
     if (!parent?.phone) continue;
@@ -64,6 +77,7 @@ async function notifyParents({ student, status, schoolName }) {
       );
     }
   }
+  return true;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -83,8 +97,8 @@ export async function processPresent(schoolId, { onlyUnmarked = false } = {}) {
   console.log(`${label} Starting PRESENT processing...`);
 
   try {
-    const todayMidnight = todayISTMidnight();
-    const todayStr      = todayISTString();
+    const todayDate = todayAttendanceDate();
+    const todayStr  = todayISTString();
 
     // ── 1. School info ────────────────────────────────────────────────────────
     const school = await prisma.school.findUnique({
@@ -175,13 +189,21 @@ export async function processPresent(schoolId, { onlyUnmarked = false } = {}) {
       where: {
         studentId:     { in: [...punchedStudentIds] },
         academicYearId: academicYear.id,
-        date:          todayMidnight,
+        date:          todayDateFilter(),
       },
-      select: { studentId: true, markedById: true },
+      select: { id: true, studentId: true, markedById: true },
     });
 
-    // Map studentId → existing record
-    const existingMap = new Map(existingRecords.map((r) => [r.studentId, r]));
+    // Map studentId → existing record (a teacher-marked one wins over a biometric one)
+    const existingMap = new Map();
+    for (const r of existingRecords) {
+      const prev = existingMap.get(r.studentId);
+      if (!prev || (prev.markedById === null && r.markedById !== null)) existingMap.set(r.studentId, r);
+    }
+
+    // ── 6b. Is attendance WhatsApp enabled for this school? ───────────────────
+    const whatsappEnabled = await isAttendanceWhatsAppEnabled(schoolId);
+    if (!whatsappEnabled) console.log(`${label} Attendance WhatsApp is disabled for this school — marking only.`);
 
     // ── 7. Build enrollment lookup (studentId → classSectionId) ───────────────
     const enrollmentMap = new Map(
@@ -226,36 +248,36 @@ export async function processPresent(schoolId, { onlyUnmarked = false } = {}) {
         continue;
       }
 
-      // Upsert AttendanceRecord as PRESENT
+      // Save AttendanceRecord as PRESENT
       // markedById = null signals this was biometric-created (not teacher)
-      await prisma.attendanceRecord.upsert({
-        where: {
-          studentId_date_academicYearId: {
-            studentId:      student.id,
-            date:           todayMidnight,
-            academicYearId: academicYear.id,
+      if (existing) {
+        await prisma.attendanceRecord.update({
+          where: { id: existing.id },
+          data: {
+            status:    "PRESENT",
+            remarks:   "Auto-marked via biometric punch",
+            markedById: null,
           },
-        },
-        update: {
-          status:    "PRESENT",
-          remarks:   "Auto-marked via biometric punch",
-          markedById: null,
-        },
-        create: {
-          studentId:      student.id,
-          classSectionId,
-          academicYearId: academicYear.id,
-          date:           todayMidnight,
-          status:         "PRESENT",
-          remarks:        "Auto-marked via biometric punch",
-          markedById:     null,
-        },
-      });
+        });
+      } else {
+        await prisma.attendanceRecord.create({
+          data: {
+            studentId:      student.id,
+            classSectionId,
+            academicYearId: academicYear.id,
+            date:           todayDate,
+            status:         "PRESENT",
+            remarks:        "Auto-marked via biometric punch",
+            markedById:     null,
+          },
+        });
+      }
       markedCount++;
 
-      // Send WhatsApp to parents
-      await notifyParents({ student, status: "PRESENT", schoolName: school.name });
-      notifiedCount++;
+      // Send WhatsApp to parents (skipped when the school disabled it)
+      if (await notifyParents({ student, status: "PRESENT", schoolName: school.name, whatsappEnabled })) {
+        notifiedCount++;
+      }
     }
 
     console.log(
@@ -267,7 +289,7 @@ export async function processPresent(schoolId, { onlyUnmarked = false } = {}) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// CRON 2 — school start + 3 hrs
+// CRON 2 — configured absent time (fallback: school start + 3 hrs)
 // Process ABSENT students (those with NO AttendanceRecord yet)
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -279,7 +301,7 @@ export async function processAbsent(schoolId) {
   console.log(`${label} Starting ABSENT processing...`);
 
   try {
-    const todayMidnight = todayISTMidnight();
+    const todayDate = todayAttendanceDate();
 
     // ── 1. School info ────────────────────────────────────────────────────────
     const school = await prisma.school.findUnique({
@@ -345,7 +367,7 @@ export async function processAbsent(schoolId) {
       where: {
         studentId:      { in: [...mappedStudentIds] },
         academicYearId: academicYear.id,
-        date:           todayMidnight,
+        date:           todayDateFilter(),
       },
       select: { studentId: true },
     });
@@ -400,6 +422,9 @@ export async function processAbsent(schoolId) {
     });
 
     // ── 9. Mark ABSENT and notify ─────────────────────────────────────────────
+    const whatsappEnabled = await isAttendanceWhatsAppEnabled(schoolId);
+    if (!whatsappEnabled) console.log(`${label} Attendance WhatsApp is disabled for this school — marking only.`);
+
     let markedCount   = 0;
     let notifiedCount = 0;
 
@@ -407,23 +432,28 @@ export async function processAbsent(schoolId) {
       const classSectionId = enrollmentMap.get(student.id);
       if (!classSectionId) continue;
 
-      // Create ABSENT record (markedById = null = biometric auto)
-      await prisma.attendanceRecord.create({
-        data: {
+      // Create ABSENT record (markedById = null = biometric auto).
+      // createMany + skipDuplicates: never fails / double-notifies if a teacher
+      // saved attendance between the check above and this insert.
+      const { count } = await prisma.attendanceRecord.createMany({
+        data: [{
           studentId:      student.id,
           classSectionId,
           academicYearId: academicYear.id,
-          date:           todayMidnight,
+          date:           todayDate,
           status:         "ABSENT",
           remarks:        "Auto-marked absent via biometric (no punch recorded)",
           markedById:     null,
-        },
+        }],
+        skipDuplicates: true,
       });
+      if (!count) continue;
       markedCount++;
 
-      // Send WhatsApp to parents
-      await notifyParents({ student, status: "ABSENT", schoolName: school.name });
-      notifiedCount++;
+      // Send WhatsApp to parents (skipped when the school disabled it)
+      if (await notifyParents({ student, status: "ABSENT", schoolName: school.name, whatsappEnabled })) {
+        notifiedCount++;
+      }
     }
 
     console.log(

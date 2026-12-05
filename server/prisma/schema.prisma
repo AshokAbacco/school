@@ -3935,7 +3935,15 @@ model BiometricAttendanceSetting {
   schoolId String @unique
   school   School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 
-  absentTime String // "HH:MM" IST, e.g. "11:00"
+  absentTime String? // "HH:MM" IST, e.g. "11:00" (null = not set → fallback start + 3 hrs)
+
+  // ── Attendance WhatsApp notifications (per school) ──────────────────────────
+  // false → no attendance-related WhatsApp is sent (biometric auto Present/Absent,
+  // teacher "WhatsApp" button, monthly report). Attendance is still recorded.
+  attendanceWhatsAppEnabled     Boolean   @default(true)
+  // Optional auto-resume: when disabled with a date, notifications switch back
+  // on automatically from this IST date onward ("YYYY-MM-DD" stored at 00:00 IST).
+  attendanceWhatsAppPausedUntil DateTime?
 
   updatedById String? // User / SuperAdmin id who last changed it (no FK: can be either)
 

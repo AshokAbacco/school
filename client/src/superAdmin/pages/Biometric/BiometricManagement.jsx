@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from "react";
-import { Monitor, Users, Hand, AlertTriangle, UserX, Clock, Save, Building2, Eye } from "lucide-react";
+import { Monitor, Users, Hand, AlertTriangle, UserX, Clock, Save, Building2, Eye, MessageCircle } from "lucide-react";
 import DevicesTab  from "./DevicesTab";
 import MappingsTab from "./MappingsTab";
 import LogsTab     from "./LogsTab";
@@ -64,6 +64,11 @@ export default function BiometricManagement() {
   const [saving,      setSaving]      = useState(false);
   const [settingMsg,  setSettingMsg]  = useState(null); // { type: "ok"|"err", text }
 
+  // ── Attendance WhatsApp on/off ──
+  const [waUntil,  setWaUntil]  = useState("");   // optional auto-resume date when disabling
+  const [waSaving, setWaSaving] = useState(false);
+  const [waMsg,    setWaMsg]    = useState(null); // { type: "ok"|"err", text }
+
   useEffect(() => {
     fetch(`${BASE}/schools`, { headers: authHeaders() })
       .then((r) => r.json())
@@ -91,7 +96,7 @@ export default function BiometricManagement() {
   }, [loadStats]);
 
   useEffect(() => {
-    setSettingMsg(null);
+    setSettingMsg(null); setWaMsg(null); setWaUntil("");
     if (!schoolId) { setSetting(null); setAbsentInput(""); return; }
     fetch(`${BASE}/settings?schoolId=${encodeURIComponent(schoolId)}`, { headers: authHeaders() })
       .then((r) => r.json())
@@ -123,6 +128,35 @@ export default function BiometricManagement() {
       setSaving(false);
     }
   };
+
+  // Enable / disable attendance WhatsApp notifications for the selected school
+  const saveWhatsApp = async (enabled) => {
+    if (!schoolId) return;
+    if (!enabled && !window.confirm(
+      `Stop attendance WhatsApp messages to parents${waUntil ? ` until ${waUntil}` : " until you turn them back on"}?\n\nAttendance will still be marked; only the WhatsApp messages stop.`
+    )) return;
+    setWaSaving(true); setWaMsg(null);
+    try {
+      const r = await fetch(`${BASE}/settings/whatsapp`, {
+        method: "PUT",
+        headers: authHeaders(),
+        body: JSON.stringify({ schoolId, enabled, pausedUntil: enabled ? null : (waUntil || null) }),
+      });
+      const j = await r.json();
+      if (!r.ok || !j.success) throw new Error(j.message || "Failed to save");
+      setSetting((s) => ({ ...(s || {}), ...j.data }));
+      setWaUntil("");
+      setWaMsg({ type: "ok", text: j.message });
+    } catch (e) {
+      setWaMsg({ type: "err", text: e.message });
+    } finally {
+      setWaSaving(false);
+    }
+  };
+
+  const waActive = setting?.attendanceWhatsAppActive !== false; // default: on
+  const todayIST = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+  const tomorrowIST = new Date(Date.now() + 5.5 * 3600 * 1000 + 86400000).toISOString().slice(0, 10);
 
   // Value + caption for the "Today's Absent" card
   const absentCard = (() => {
@@ -228,6 +262,56 @@ export default function BiometricManagement() {
           </div>
           {settingMsg && (
             <span style={{ fontSize: 12, color: settingMsg.type === "ok" ? "#059669" : "#DC2626" }}>{settingMsg.text}</span>
+          )}
+        </div>
+
+        {/* Attendance WhatsApp notifications on/off */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: "2 1 320px" }}>
+          <label style={{ fontSize: 10, fontWeight: 700, color: "#6B7280", textTransform: "uppercase", letterSpacing: 0.4, display: "flex", alignItems: "center", gap: 4 }}>
+            <MessageCircle size={12} /> Attendance WhatsApp to parents
+          </label>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <span style={{
+              height: 36, padding: "0 12px", borderRadius: 8, display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 700,
+              background: !schoolId ? "#F3F4F6" : waActive ? "#ECFDF5" : "#FEF2F2",
+              color: !schoolId ? "#9CA3AF" : waActive ? "#059669" : "#DC2626",
+              border: `1px solid ${!schoolId ? "#E5E7EB" : waActive ? "#A7F3D0" : "#FECACA"}`,
+            }}>
+              <span style={{ width: 8, height: 8, borderRadius: 999, background: !schoolId ? "#9CA3AF" : waActive ? "#10B981" : "#EF4444" }} />
+              {!schoolId ? "—" : waActive ? "Enabled" : "Disabled"}
+            </span>
+
+            {schoolId && waActive && (
+              <>
+                <input type="date" value={waUntil} min={tomorrowIST} onChange={(e) => { setWaUntil(e.target.value); setWaMsg(null); }}
+                  disabled={waSaving} title="Optional: turn notifications back on automatically from this date"
+                  style={{ ...inputStyle, width: 150 }} />
+                <button onClick={() => saveWhatsApp(false)} disabled={waSaving}
+                  style={{ height: 36, padding: "0 14px", border: "none", borderRadius: 8, background: "#DC2626", color: "#fff", fontWeight: 700, fontSize: 13, cursor: "pointer", opacity: waSaving ? 0.5 : 1 }}>
+                  {waSaving ? "Saving…" : waUntil ? "Disable until date" : "Disable"}
+                </button>
+              </>
+            )}
+
+            {schoolId && !waActive && (
+              <button onClick={() => saveWhatsApp(true)} disabled={waSaving}
+                style={{ height: 36, padding: "0 14px", border: "none", borderRadius: 8, background: "#059669", color: "#fff", fontWeight: 700, fontSize: 13, cursor: "pointer", opacity: waSaving ? 0.5 : 1 }}>
+                {waSaving ? "Saving…" : "Enable"}
+              </button>
+            )}
+
+            <span style={{ fontSize: 12, color: "#6B7280" }}>
+              {!schoolId
+                ? "Select a school to manage WhatsApp notifications."
+                : waActive
+                  ? "Present/Absent messages are sent. Pick a date (optional) to pause until then."
+                  : setting?.attendanceWhatsAppPausedUntil && setting.attendanceWhatsAppPausedUntil > todayIST
+                    ? `Paused — resumes automatically on ${setting.attendanceWhatsAppPausedUntil}. Attendance is still marked.`
+                    : "Paused until turned back on. Attendance is still marked."}
+            </span>
+          </div>
+          {waMsg && (
+            <span style={{ fontSize: 12, color: waMsg.type === "ok" ? "#059669" : "#DC2626" }}>{waMsg.text}</span>
           )}
         </div>
       </div>

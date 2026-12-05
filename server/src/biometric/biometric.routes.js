@@ -23,6 +23,7 @@ import {
    triggerBiometricAttendance, 
   getAttendanceSettings,
   updateAttendanceSettings,
+  updateAttendanceWhatsAppSetting,
 } from "./biometric.controller.js";
 
 const router = express.Router();
@@ -41,6 +42,7 @@ router.get("/absent-users", getTodayAbsentUsers); // ?schoolId= — full list be
 // ── Attendance settings (absent cut-off time, per school) ────────────────────
 router.get("/settings", getAttendanceSettings);     // ?schoolId=
 router.put("/settings", updateAttendanceSettings);  // { schoolId, absentTime: "HH:MM" }
+router.put("/settings/whatsapp", updateAttendanceWhatsAppSetting); // { schoolId, enabled, pausedUntil? }
 
 // ── Schools & Classes ─────────────────────────────────────────────────────────
 router.get("/schools", getSchools);   // scoped to req.user.universityId

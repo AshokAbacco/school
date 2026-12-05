@@ -8,6 +8,7 @@ import {
   sendMonthlyAttendanceWhatsApp,
 } from "../whatsapp/attendanceWhatsAppService.js";
 import { sendAttendanceSMS } from "../SMS/sms.helper.js";
+import { isAttendanceWhatsAppEnabled } from "../biometric/biometric_settings_service.js";
 
 import fs from "fs";
 
@@ -286,7 +287,12 @@ export const markAttendance = async (req, res) => {
       },
     });
 
+    // School can temporarily disable attendance WhatsApp (Biometric Management)
+    const whatsappDisabled =
+      notifyChannel === "whatsapp" && !(await isAttendanceWhatsAppEnabled(teacher.schoolId));
+
     for (const record of records) {
+      if (whatsappDisabled) break; // attendance saved; no WhatsApp to send
       try {
         const student = await prisma.student.findUnique({
           where: {
@@ -336,6 +342,14 @@ export const markAttendance = async (req, res) => {
       } catch (err) {
         console.error("Attendance Notification Send Error:", err);
       }
+    }
+
+    if (whatsappDisabled) {
+      return res.json({
+        success: true,
+        whatsappDisabled: true,
+        message: "Attendance saved. WhatsApp notifications are currently disabled for this school.",
+      });
     }
 
     return res.json({ success: true, message: "Attendance saved successfully" });
@@ -646,10 +660,20 @@ export const sendMonthlyAttendanceReport = async (req, res) => {
       return res.status(404).json({ success: false, message: "Teacher not found" });
     }
 
-    const [school, academicYear] = await Promise.all([
+    const [school, academicYear, whatsappEnabled] = await Promise.all([
       prisma.school.findUnique({ where: { id: teacher.schoolId } }),
       prisma.academicYear.findUnique({ where: { id: academicYearId } }), // ✅ fetch academic year
+      isAttendanceWhatsAppEnabled(teacher.schoolId),
     ]);
+
+    // Monthly report is sent only over WhatsApp — nothing to do while it is disabled
+    if (!whatsappEnabled) {
+      return res.status(409).json({
+        success: false,
+        whatsappDisabled: true,
+        message: "WhatsApp attendance notifications are currently disabled for this school.",
+      });
+    }
 
     const enrollments = await prisma.studentEnrollment.findMany({
       where: { classSectionId, academicYearId, status: "ACTIVE" },

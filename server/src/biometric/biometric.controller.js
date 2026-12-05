@@ -9,6 +9,7 @@ import {
   getSetting,
   getISTNow,
   isValidTime,
+  getAttendanceWhatsAppStatus,
 } from "./biometric_settings_service.js";
 import { rescheduleAbsentJobForSchool } from "./biometric_cron_scheduler.js";
 
@@ -1975,12 +1976,17 @@ export const getAttendanceSettings = async (req, res) => {
       getSetting(scope.schoolId),
       resolveAbsentTime(scope.schoolId, dateStr),
     ]);
+    const wa = await getAttendanceWhatsAppStatus(scope.schoolId, setting);
     return res.status(200).json({
       success: true,
       data: {
         schoolId: scope.schoolId,
         absentTime: setting?.absentTime || null, // configured value (null = not set)
-        isConfigured: !!setting,
+        isConfigured: !!setting?.absentTime,
+        // Attendance WhatsApp notifications
+        attendanceWhatsAppEnabled: wa.configuredEnabled, // switch position saved by the school
+        attendanceWhatsAppPausedUntil: wa.pausedUntil,   // "YYYY-MM-DD" (IST) or null
+        attendanceWhatsAppActive: wa.enabled,            // what applies right now
         effectiveAbsentTime: effective.absentTime, // what is applied today
         effectiveSource: effective.source, // CONFIGURED | DEFAULT | null
         schoolStartTime: effective.schoolStartTime,
@@ -2033,6 +2039,71 @@ export const updateAttendanceSettings = async (req, res) => {
       success: true,
       message: `Absent time set to ${absentTime}`,
       data: { ...setting, nextRunAt },
+    });
+  } catch (error) {
+    console.error(error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PUT /api/biometric/settings/whatsapp
+//   body: { schoolId, enabled: boolean, pausedUntil?: "YYYY-MM-DD" | null }
+// Temporarily enable / disable ALL attendance-related WhatsApp notifications
+// for a school (biometric auto Present/Absent, teacher WhatsApp button,
+// monthly report). Attendance marking itself keeps working.
+// pausedUntil (optional, only when disabling) → auto-resume from that IST date.
+// ─────────────────────────────────────────────────────────────────────────────
+export const updateAttendanceWhatsAppSetting = async (req, res) => {
+  try {
+    if (!["SUPER_ADMIN", "ADMIN"].includes(req.user?.role)) {
+      return res.status(403).json({ success: false, message: "Not allowed" });
+    }
+    const scope = await resolveSchoolScope(req, req.body?.schoolId);
+    if (scope.error) {
+      return res.status(scope.status).json({ success: false, message: scope.error });
+    }
+
+    if (typeof req.body?.enabled !== "boolean") {
+      return res.status(400).json({ success: false, message: "enabled must be true or false" });
+    }
+    const enabled = req.body.enabled;
+
+    let pausedUntil = null;
+    const rawUntil = req.body?.pausedUntil ? String(req.body.pausedUntil).trim() : "";
+    if (!enabled && rawUntil) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(rawUntil) || isNaN(new Date(rawUntil).getTime())) {
+        return res.status(400).json({ success: false, message: "pausedUntil must be a date in YYYY-MM-DD format" });
+      }
+      const { dateStr } = getISTNow();
+      if (rawUntil <= dateStr) {
+        return res.status(400).json({ success: false, message: "Resume date must be after today" });
+      }
+      pausedUntil = new Date(`${rawUntil}T00:00:00+05:30`);
+    }
+
+    const data = {
+      attendanceWhatsAppEnabled: enabled,
+      attendanceWhatsAppPausedUntil: pausedUntil,
+      updatedById: req.user?.id || null,
+    };
+    const setting = await prisma.biometricAttendanceSetting.upsert({
+      where: { schoolId: scope.schoolId },
+      update: data,
+      create: { schoolId: scope.schoolId, ...data },
+    });
+
+    const wa = await getAttendanceWhatsAppStatus(scope.schoolId, setting);
+    return res.status(200).json({
+      success: true,
+      message: enabled
+        ? "Attendance WhatsApp notifications enabled"
+        : `Attendance WhatsApp notifications disabled${wa.pausedUntil ? ` until ${wa.pausedUntil}` : ""}`,
+      data: {
+        attendanceWhatsAppEnabled: wa.configuredEnabled,
+        attendanceWhatsAppPausedUntil: wa.pausedUntil,
+        attendanceWhatsAppActive: wa.enabled,
+      },
     });
   } catch (error) {
     console.error(error);

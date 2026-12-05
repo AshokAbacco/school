@@ -107,6 +107,40 @@ export async function getSetting(schoolId) {
   return prisma.biometricAttendanceSetting.findUnique({ where: { schoolId } });
 }
 
+// ── Attendance WhatsApp on/off ───────────────────────────────────────────────
+
+/**
+ * Whether attendance-related WhatsApp notifications are currently allowed for a
+ * school. Default (no settings row) = enabled.
+ * If disabled with a "paused until" date, they turn back on automatically from
+ * that IST date onward.
+ * @returns {Promise<{ enabled: boolean, configuredEnabled: boolean, pausedUntil: string|null }>}
+ */
+export async function getAttendanceWhatsAppStatus(schoolId, setting) {
+  const s = setting !== undefined ? setting : schoolId ? await getSetting(schoolId) : null;
+  const configuredEnabled = s?.attendanceWhatsAppEnabled !== false;
+  const pausedUntil = s?.attendanceWhatsAppPausedUntil
+    ? new Date(s.attendanceWhatsAppPausedUntil.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10)
+    : null;
+
+  let enabled = configuredEnabled;
+  if (!configuredEnabled && pausedUntil) {
+    const { dateStr } = getISTNow();
+    if (dateStr >= pausedUntil) enabled = true; // pause window is over
+  }
+  return { enabled, configuredEnabled, pausedUntil };
+}
+
+/** Shortcut: true if attendance WhatsApp may be sent for this school right now. */
+export async function isAttendanceWhatsAppEnabled(schoolId) {
+  try {
+    return (await getAttendanceWhatsAppStatus(schoolId)).enabled;
+  } catch (err) {
+    console.error("[AttendanceWhatsApp] status check failed, defaulting to enabled:", err.message);
+    return true;
+  }
+}
+
 /**
  * Effective absent time for a school on a given day.
  * @returns {{ absentTime: string|null, source: "CONFIGURED"|"DEFAULT"|null, schoolStartTime: string|null }}
