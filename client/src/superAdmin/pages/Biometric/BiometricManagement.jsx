@@ -208,6 +208,28 @@ export default function BiometricManagement() {
   return (
     <div style={{ padding: "16px", fontFamily: "system-ui,-apple-system,sans-serif", color: "#111827", maxWidth: "100%", boxSizing: "border-box" }}>
       <style>{`
+        .bm-settings {
+          background: #fff; border: 1px solid #E5E7EB; border-radius: 12px;
+          padding: 16px 20px; margin-bottom: 12px;
+          display: grid; grid-template-columns: minmax(220px, 1fr) minmax(260px, 1fr) minmax(320px, 1.3fr);
+          gap: 16px 0; align-items: start;
+        }
+        .bm-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 0 20px; border-left: 1px solid #F1F5F9; }
+        .bm-field:first-child { padding-left: 0; border-left: none; }
+        .bm-field:last-child { padding-right: 0; }
+        .bm-label { font-size: 10px; font-weight: 700; color: #6B7280; text-transform: uppercase; letter-spacing: 0.4px; display: flex; align-items: center; gap: 4px; height: 14px; }
+        .bm-row { display: flex; gap: 8px; align-items: center; min-height: 36px; }
+        .bm-help { font-size: 12px; color: #6B7280; line-height: 1.4; }
+        .bm-btn { height: 36px; padding: 0 14px; border: none; border-radius: 8px; color: #fff; font-weight: 700; font-size: 13px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
+        @media (max-width: 1100px) {
+          .bm-settings { grid-template-columns: 1fr 1fr; }
+          .bm-field:nth-child(3) { grid-column: 1 / -1; padding-left: 0; border-left: none; border-top: 1px solid #F1F5F9; padding-top: 14px; }
+        }
+        @media (max-width: 700px) {
+          .bm-settings { grid-template-columns: 1fr; padding: 14px; }
+          .bm-field { padding: 0 !important; border-left: none !important; }
+          .bm-field + .bm-field { border-top: 1px solid #F1F5F9; padding-top: 14px !important; }
+        }
         @media (max-width: 640px) {
           .bm-stats-grid { grid-template-columns: repeat(2,1fr) !important; }
           .bm-tab-bar button { padding: 10px 14px !important; font-size: 13px !important; }
@@ -227,52 +249,51 @@ export default function BiometricManagement() {
         </p>
       </div>
 
-      {/* School scope + absent-time setting */}
-      <div className="bm-settings" style={{ background: "#fff", border: "1px solid #E5E7EB", borderRadius: 12, padding: "12px 16px", marginBottom: 12, display: "flex", flexWrap: "wrap", alignItems: "flex-end", gap: 16 }}>
-        <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 200, flex: "1 1 220px" }}>
-          <label style={{ fontSize: 10, fontWeight: 700, color: "#6B7280", textTransform: "uppercase", letterSpacing: 0.4, display: "flex", alignItems: "center", gap: 4 }}>
-            <Building2 size={12} /> School
-          </label>
-          <select value={schoolId} onChange={(e) => setSchoolId(e.target.value)} disabled={!isSuperAdmin && !!ownSchoolId} style={inputStyle}>
-            {isSuperAdmin && <option value="">All Schools</option>}
-            {!isSuperAdmin && !ownSchoolId && <option value="">Select school</option>}
-            {schools.map((s) => <option key={s.id} value={s.id}>{s.name}{s.code ? ` (${s.code})` : ""}</option>)}
-          </select>
+      {/* School scope + absent-time setting + WhatsApp toggle */}
+      <div className="bm-settings">
+        {/* 1. School */}
+        <div className="bm-field">
+          <label className="bm-label"><Building2 size={12} /> School</label>
+          <div className="bm-row">
+            <select value={schoolId} onChange={(e) => setSchoolId(e.target.value)} disabled={!isSuperAdmin && !!ownSchoolId} style={{ ...inputStyle, width: "100%" }}>
+              {isSuperAdmin && <option value="">All Schools</option>}
+              {!isSuperAdmin && !ownSchoolId && <option value="">Select school</option>}
+              {schools.map((s) => <option key={s.id} value={s.id}>{s.name}{s.code ? ` (${s.code})` : ""}</option>)}
+            </select>
+          </div>
+          <span className="bm-help">{isSuperAdmin ? "Settings below apply to the selected school." : "Your school"}</span>
         </div>
 
-        <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: "2 1 320px" }}>
-          <label style={{ fontSize: 10, fontWeight: 700, color: "#6B7280", textTransform: "uppercase", letterSpacing: 0.4, display: "flex", alignItems: "center", gap: 4 }}>
-            <Clock size={12} /> Mark users absent if no punch by
-          </label>
-          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-            <input type="time" value={absentInput} onChange={(e) => { setAbsentInput(e.target.value); setSettingMsg(null); }} disabled={!schoolId || saving} style={{ ...inputStyle, width: 130 }} />
+        {/* 2. Absent time */}
+        <div className="bm-field">
+          <label className="bm-label"><Clock size={12} /> Mark users absent if no punch by</label>
+          <div className="bm-row">
+            <input type="time" value={absentInput} onChange={(e) => { setAbsentInput(e.target.value); setSettingMsg(null); }} disabled={!schoolId || saving} style={{ ...inputStyle, flex: "1 1 130px", minWidth: 0, maxWidth: 220 }} />
             <button onClick={saveAbsentTime} disabled={!schoolId || !absentInput || saving || absentInput === setting?.absentTime}
-              style={{ height: 36, padding: "0 14px", border: "none", borderRadius: 8, background: "#4F46E5", color: "#fff", fontWeight: 700, fontSize: 13, display: "flex", alignItems: "center", gap: 6, cursor: "pointer", opacity: (!schoolId || !absentInput || saving || absentInput === setting?.absentTime) ? 0.5 : 1 }}>
+              className="bm-btn" style={{ background: "#4F46E5", opacity: (!schoolId || !absentInput || saving || absentInput === setting?.absentTime) ? 0.5 : 1 }}>
               <Save size={14} /> {saving ? "Saving…" : "Save"}
             </button>
-            <span style={{ fontSize: 12, color: "#6B7280" }}>
-              {!schoolId
-                ? "Select a school to set its absent time."
-                : setting?.isConfigured
-                  ? `Current: ${fmtTime(setting.absentTime)}${setting.schoolStartTime ? ` · school starts ${fmtTime(setting.schoolStartTime)}` : ""}`
-                  : setting?.effectiveAbsentTime
-                    ? `Not set — using default ${fmtTime(setting.effectiveAbsentTime)} (start + 3 hrs)`
-                    : "Not set — no absent marking until configured."}
-            </span>
           </div>
+          <span className="bm-help">
+            {!schoolId
+              ? "Select a school to set its absent time."
+              : setting?.isConfigured
+                ? `Current: ${fmtTime(setting.absentTime)}${setting.schoolStartTime ? ` · school starts ${fmtTime(setting.schoolStartTime)}` : ""}`
+                : setting?.effectiveAbsentTime
+                  ? `Not set — using default ${fmtTime(setting.effectiveAbsentTime)}${setting.schoolStartTime ? ` (school start ${fmtTime(setting.schoolStartTime)} + 3 hrs)` : " (school start + 3 hrs)"}`
+                  : "Not set — no absent marking until configured."}
+          </span>
           {settingMsg && (
-            <span style={{ fontSize: 12, color: settingMsg.type === "ok" ? "#059669" : "#DC2626" }}>{settingMsg.text}</span>
+            <span className="bm-help" style={{ color: settingMsg.type === "ok" ? "#059669" : "#DC2626" }}>{settingMsg.text}</span>
           )}
         </div>
 
-        {/* Attendance WhatsApp notifications on/off */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: "2 1 320px" }}>
-          <label style={{ fontSize: 10, fontWeight: 700, color: "#6B7280", textTransform: "uppercase", letterSpacing: 0.4, display: "flex", alignItems: "center", gap: 4 }}>
-            <MessageCircle size={12} /> Attendance WhatsApp to parents
-          </label>
-          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        {/* 3. Attendance WhatsApp on/off */}
+        <div className="bm-field">
+          <label className="bm-label"><MessageCircle size={12} /> Attendance WhatsApp to parents</label>
+          <div className="bm-row">
             <span style={{
-              height: 36, padding: "0 12px", borderRadius: 8, display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 700,
+              height: 36, padding: "0 12px", borderRadius: 8, display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 700, flexShrink: 0, boxSizing: "border-box",
               background: !schoolId ? "#F3F4F6" : waActive ? "#ECFDF5" : "#FEF2F2",
               color: !schoolId ? "#9CA3AF" : waActive ? "#059669" : "#DC2626",
               border: `1px solid ${!schoolId ? "#E5E7EB" : waActive ? "#A7F3D0" : "#FECACA"}`,
@@ -285,9 +306,9 @@ export default function BiometricManagement() {
               <>
                 <input type="date" value={waUntil} min={tomorrowIST} onChange={(e) => { setWaUntil(e.target.value); setWaMsg(null); }}
                   disabled={waSaving} title="Optional: turn notifications back on automatically from this date"
-                  style={{ ...inputStyle, width: 150 }} />
+                  style={{ ...inputStyle, flex: "1 1 140px", minWidth: 0, maxWidth: 200 }} />
                 <button onClick={() => saveWhatsApp(false)} disabled={waSaving}
-                  style={{ height: 36, padding: "0 14px", border: "none", borderRadius: 8, background: "#DC2626", color: "#fff", fontWeight: 700, fontSize: 13, cursor: "pointer", opacity: waSaving ? 0.5 : 1 }}>
+                  className="bm-btn" style={{ background: "#DC2626", opacity: waSaving ? 0.5 : 1 }}>
                   {waSaving ? "Saving…" : waUntil ? "Disable until date" : "Disable"}
                 </button>
               </>
@@ -295,23 +316,22 @@ export default function BiometricManagement() {
 
             {schoolId && !waActive && (
               <button onClick={() => saveWhatsApp(true)} disabled={waSaving}
-                style={{ height: 36, padding: "0 14px", border: "none", borderRadius: 8, background: "#059669", color: "#fff", fontWeight: 700, fontSize: 13, cursor: "pointer", opacity: waSaving ? 0.5 : 1 }}>
+                className="bm-btn" style={{ background: "#059669", opacity: waSaving ? 0.5 : 1 }}>
                 {waSaving ? "Saving…" : "Enable"}
               </button>
             )}
-
-            <span style={{ fontSize: 12, color: "#6B7280" }}>
-              {!schoolId
-                ? "Select a school to manage WhatsApp notifications."
-                : waActive
-                  ? "Present/Absent messages are sent. Pick a date (optional) to pause until then."
-                  : setting?.attendanceWhatsAppPausedUntil && setting.attendanceWhatsAppPausedUntil > todayIST
-                    ? `Paused — resumes automatically on ${setting.attendanceWhatsAppPausedUntil}. Attendance is still marked.`
-                    : "Paused until turned back on. Attendance is still marked."}
-            </span>
           </div>
+          <span className="bm-help">
+            {!schoolId
+              ? "Select a school to manage WhatsApp notifications."
+              : waActive
+                ? "Present/Absent messages are sent. Pick a date (optional) to pause until then."
+                : setting?.attendanceWhatsAppPausedUntil && setting.attendanceWhatsAppPausedUntil > todayIST
+                  ? `Paused — resumes automatically on ${setting.attendanceWhatsAppPausedUntil}. Attendance is still marked.`
+                  : "Paused until turned back on. Attendance is still marked."}
+          </span>
           {waMsg && (
-            <span style={{ fontSize: 12, color: waMsg.type === "ok" ? "#059669" : "#DC2626" }}>{waMsg.text}</span>
+            <span className="bm-help" style={{ color: waMsg.type === "ok" ? "#059669" : "#DC2626" }}>{waMsg.text}</span>
           )}
         </div>
       </div>
